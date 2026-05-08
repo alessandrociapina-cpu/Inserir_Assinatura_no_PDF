@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <title>Assinador Visual com Drag & Drop</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.min.js"></script>
+    <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 20px; background: #eef2f7; display: flex; flex-direction: column; align-items: center; }
+        .controls { background: white; padding: 25px; border-radius: 12px; box-shadow: 0 8px 16px rgba(0,0,0,0.1); margin-bottom: 20px; width: 100%; max-width: 700px; display: grid; grid-template-columns: 1fr 1fr; gap: 15px; position: sticky; top: 10px; z-index: 1000; }
+        .full { grid-column: span 2; }
+        
+        #pdf-container { display: flex; flex-direction: column; gap: 20px; align-items: center; width: 100%; }
+        
+        /* O wrapper agora controla as posições absolutas da imagem */
+        .page-wrapper { position: relative; display: inline-block; box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+        .page-label { position: absolute; top: -25px; left: 0; background: #333; color: white; padding: 4px 10px; border-radius: 4px; font-size: 14px; font-weight: bold; }
+        canvas { display: block; max-width: 100%; background: white; cursor: crosshair; }
+        
+        /* Estilo da assinatura flutuante */
+        .draggable-sig { position: absolute; cursor: grab; border: 1px dashed transparent; user-select: none; }
+        .draggable-sig:hover { border: 2px dashed #007bff; background: rgba(0, 123, 255, 0.1); }
+        .draggable-sig:active { cursor: grabbing; }
+
+        button { background: #28a745; color: white; border: none; padding: 15px; cursor: pointer; border-radius: 6px; font-weight: bold; transition: 0.3s; font-size: 16px; }
+        button:hover { background: #218838; }
+        button#btnLimpar { background: #dc3545; }
+        button#btnLimpar:hover { background: #c82333; }
+        
+        input[type="file"] { border: 1px solid #ddd; padding: 5px; border-radius: 4px; width: 90%; }
+        .status-bar { grid-column: span 2; padding: 10px; background: #d1ecf1; color: #0c5460; border-radius: 5px; font-size: 0.9em; text-align: center; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div class="controls">
+        <div class="status-bar" id="statusMsg">Aguardando PDF e Assinatura...</div>
+        
+        <div>
+            <label><b>1. Arquivo PDF:</b></label><br>
+            <input type="file" id="pdfInput" accept=".pdf">
+        </div>
+        <div>
+            <label><b>2. Assinatura (PNG):</b></label><br>
+            <input type="file" id="sigInput" accept="image/png">
+        </div>
+        <div class="full" style="display: flex; gap: 10px; align-items: center; justify-content: center; background: #f8f9fa; padding: 10px; border-radius: 8px;">
+            <label><b>Tamanho da Assinatura na Tela:</b></label>
+            <input type="number" id="sigWidth" value="150" style="padding: 5px; width: 80px;"> px
+            <span style="font-size: 12px; color: #666; margin-left: 10px;">(Dê um duplo-clique na assinatura para removê-la)</span>
+        </div>
+        
+        <button id="btnLimpar" onclick="limparAssinaturas()">Remover Todas</button>
+        <button id="btnSalvar" onclick="downloadPdf()">Finalizar e Baixar PDF</button>
+    </div>
+
+    <div id="pdf-container"></div>
+
+    <script>
+        const pdfjsLib = window['pdfjs-dist/build/pdf'];
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.4.120/pdf.worker.min.js';
+
+        let pdfData = null;
+        let sigData = null;
+        let sigDataUrl = null; // Usado para renderizar a imagem na tela
+
+        // Carregar PDF
+        document.getElementById('pdfInput').addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            pdfData = await file.arrayBuffer();
+            renderTodasAsPaginas();
+        });
+
+        // Carregar Assinatura e criar URL para exibição
+        document.getElementById('sigInput').addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            sigData = await file.arrayBuffer();
+            
+            const reader = new FileReader();
+            reader.onload = (ev) => { sigDataUrl = ev.target.result; };
+            reader.readAsDataURL(new Blob([sigData]));
+        });
+
+        function limparAssinaturas() {
+            document.querySelectorAll('.draggable-sig').forEach(img => img.remove());
+            document.getElementById('statusMsg').innerText = "Assinaturas removidas.";
+        }
+
+        async function renderTodasAsPaginas() {
+            try {
+                const container = document.getElementById('pdf-container');
+                container.innerHTML = ''; 
+
+                const loadingTask = pdfjsLib.getDocument({ data: pdfData.slice(0) });
+                const pdf = await loadingTask.promise;
+                
+                document.getElementById('statusMsg').innerText = `Carregando ${pdf.numPages} página(s)...`;
+
+                for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                    const page = await pdf.getPage(pageNum);
+                    const viewport = page.getViewport({ scale: 1.5 });
+                    
+                    const wrapper = document.createElement('div');
+                    wrapper.className = 'page-wrapper';
+                    
+                    const label = document.createElement('div');
+                    label.className = 'page-label';
+                    label.innerText = `Página ${pageNum}`;
+
+                    const canvas = document.createElement('canvas');
+                    canvas.height = viewport.height;
+                    canvas.width = viewport.width;
+                    canvas.dataset.pageIndex = pageNum - 1; 
+                    
+                    const ctx = canvas.getContext('2d');
+                    await page.render({ canvasContext: ctx, viewport: viewport }).promise;
+
+                    // Clique na página cria a assinatura
+                    canvas.addEventListener('mousedown', function(e) {
+                        if (!sigDataUrl) return alert("Por favor, carregue a imagem da assinatura primeiro!");
+
+                        const rect = this.getBoundingClientRect();
+                        const x = e.clientX - rect.left;
+                        const y = e.clientY - rect.top;
+
+                        criarAssinaturaArrastavel(wrapper, x, y);
+                    });
+
+                    wrapper.appendChild(label);
+                    wrapper.appendChild(canvas);
+                    container.appendChild(wrapper);
+                }
+                
+                document.getElementById('statusMsg').innerText = "Clique em qualquer lugar da página para inserir a assinatura e depois arraste-a!";
+            } catch (err) {
+                console.error(err);
+                alert("Erro ao renderizar PDF: " + err.message);
+            }
+        }
+
+        function criarAssinaturaArrastavel(wrapper, startX, startY) {
+            const img = document.createElement('img');
+            img.src = sigDataUrl;
+            img.className = 'draggable-sig';
+            
+            const w = parseFloat(document.getElementById('sigWidth').value);
+            img.style.width = w + 'px';
+            
+            // Centraliza o cursor na imagem ao criar
+            img.style.left = (startX - w / 2) + 'px';
+            img.style.top = startY + 'px'; // O top será ajustado melhor quando a imagem carregar
+
+            img.onload = () => {
+                img.style.top = (startY - img.clientHeight / 2) + 'px';
+            };
+
+            // Duplo clique para remover
+            img.ondblclick = function() {
+                this.remove();
+            };
+
+            // Lógica de Drag and Drop
+            let isDragging = false;
+            let currentX, currentY, initialX, initialY;
+
+            img.onmousedown = function(e) {
+                e.preventDefault(); // Evita o comportamento padrão do navegador de arrastar a imagem em si
+                isDragging = true;
+                initialX = e.clientX;
+                initialY = e.clientY;
+                currentX = parseFloat(img.style.left || 0);
+                currentY = parseFloat(img.style.top || 0);
+                img.style.zIndex = 10; // Traz para frente ao arrastar
+            };
+
+            document.addEventListener('mousemove', function(e) {
+                if (isDragging) {
+                    const dx = e.clientX - initialX;
+                    const dy = e.clientY - initialY;
+                    img.style.left = (currentX + dx) + 'px';
+                    img.style.top = (currentY + dy) + 'px';
+                }
+            });
+
+            document.addEventListener('mouseup', function() {
+                if (isDragging) {
+                    isDragging = false;
+                    img.style.zIndex = 1;
+                }
+            });
+
+            wrapper.appendChild(img);
+        }
+
+        async function downloadPdf() {
+            const assinaturas = document.querySelectorAll('.draggable-sig');
+            
+            if (!pdfData || !sigData) return alert("Certifique-se de carregar o PDF e a Assinatura.");
+            if (assinaturas.length === 0) return alert("Insira pelo menos uma assinatura na tela.");
+
+            document.getElementById('statusMsg').innerText = "Gerando documento...";
+
+            try {
+                const pdfDoc = await PDFLib.PDFDocument.load(pdfData.slice(0));
+                const signatureImg = await pdfDoc.embedPng(sigData.slice(0));
+                const pages = pdfDoc.getPages();
+
+                // Processa cada assinatura visual no DOM
+                for (const img of assinaturas) {
+                    const wrapper = img.parentElement;
+                    const canvas = wrapper.querySelector('canvas');
+                    const pageIndex = parseInt(canvas.dataset.pageIndex);
+                    const page = pages[pageIndex];
+
+                    const { width: pdfWidth, height: pdfHeight } = page.getSize();
+                    const rect = canvas.getBoundingClientRect();
+
+                    // Calcula a escala exata entre a tela e o arquivo real
+                    const scaleX = pdfWidth / rect.width;
+                    const scaleY = pdfHeight / rect.height;
+
+                    const imgLeft = parseFloat(img.style.left);
+                    const imgTop = parseFloat(img.style.top);
+
+                    // A biblioteca pdf-lib usa a coordenada Y de baixo para cima
+                    const finalX = imgLeft * scaleX;
+                    const finalY = pdfHeight - ((imgTop + img.clientHeight) * scaleY);
+                    const finalW = img.clientWidth * scaleX;
+                    const finalH = img.clientHeight * scaleY;
+
+                    page.drawImage(signatureImg, {
+                        x: finalX,
+                        y: finalY,
+                        width: finalW,
+                        height: finalH,
+                    });
+                }
+
+                const pdfBytes = await pdfDoc.save();
+                
+                const blob = new Blob([pdfBytes], { type: "application/pdf" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "documento_assinado.pdf";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+                
+                document.getElementById('statusMsg').innerText = "PDF gerado e baixado com sucesso!";
+            } catch (err) {
+                console.error(err);
+                alert("Erro ao salvar: " + err.message);
+            }
+        }
+    </script>
+</body>
+</html>
